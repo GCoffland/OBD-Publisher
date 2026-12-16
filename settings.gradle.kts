@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "OBDTelemetryDaemon"
+rootProject.name = "OBDPublisher"
 include(":app")

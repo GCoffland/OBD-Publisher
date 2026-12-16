@@ -45,7 +45,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Select Paired OBD Adapter (OBDLink MX+)" />
+                    android:text="Select Paired OBD Adapter" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchImperialUnits"
@@ -124,6 +124,13 @@
                     android:layout_marginTop="8dp"
                     android:text="Trigger BT Devices: None selected"
                     android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Multi-select: starts when ANY selected device connects; stops once all active triggers disconnect."
+                    android:textAppearance="?attr/textAppearanceBodySmall" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnPickTriggerDevices"
@@ -208,7 +215,7 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="MQTT Broker &amp; VaulTLS / KeyChain mTLS"
+                    android:text="MQTT Broker &amp; TLS / mTLS"
                     android:textAppearance="?attr/textAppearanceTitleMedium"
                     android:textStyle="bold" />
 
@@ -219,17 +226,19 @@
                     android:orientation="horizontal">
 
                     <com.google.android.material.textfield.TextInputLayout
+                        android:id="@+id/tilMqttProtocol"
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:hint="Protocol (wss/ssl/tcp)">
+                        android:hint="Protocol">
 
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/etMqttProtocol"
+                        <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                            android:id="@+id/actvMqttProtocol"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:inputType="textNoSuggestions" />
+                            android:inputType="none" />
                     </com.google.android.material.textfield.TextInputLayout>
 
                     <com.google.android.material.textfield.TextInputLayout
@@ -251,7 +260,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Broker Host">
+                    android:hint="Broker Host"
+                    app:helperText="e.g. mqtt.example.com">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etMqttHost"
@@ -264,7 +274,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Topic Prefix (publishes to &lt;prefix&gt;/batch)">
+                    android:hint="Topic Prefix"
+                    app:helperText="Optional prefix (e.g. 'obd' publishes to obd/batch)">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etMqttTopicPrefix"
@@ -277,7 +288,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="LDAP / MQTT Username">
+                    android:hint="MQTT Username">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etMqttUsername"
@@ -290,7 +301,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="LDAP / MQTT Password (redacted in logs)"
+                    android:hint="MQTT Password"
                     app:endIconMode="password_toggle">
 
                     <com.google.android.material.textfield.TextInputEditText
@@ -305,8 +316,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:checked="true"
-                    android:text="Enable Hardware-Backed mTLS Client Certificate" />
+                    android:checked="false"
+                    android:text="Enable mTLS Client Certificate" />
 
                 <TextView
                     android:id="@+id/tvSelectedCertAlias"

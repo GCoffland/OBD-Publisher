@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "games.nullpointer.obdtelemetry"
+    namespace = "com.gcoffland.obdpublisher"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "games.nullpointer.obdtelemetry"
+        applicationId = "com.gcoffland.obdpublisher"
         minSdk = 31
         targetSdk = 36
         versionCode = 1

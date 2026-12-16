@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Note: Never set android:fitsSystemWindows=true in theme (SDK 36 edge-to-edge rule) -->
-    <style name="Theme.OBDTelemetryDaemon" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.OBDPublisher" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">#0B57D0</item>
         <item name="colorOnPrimary">#FFFFFF</item>
         <item name="colorSecondary">#00639B</item>

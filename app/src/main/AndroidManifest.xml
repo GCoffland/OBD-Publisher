@@ -30,7 +30,7 @@
         android:roundIcon="@drawable/ic_launcher_obd"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.OBDTelemetryDaemon">
+        android:theme="@style/Theme.OBDPublisher">
 
         <activity
             android:name=".ui.MainActivity"
