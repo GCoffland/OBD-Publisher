@@ -1,15 +1,55 @@
-# Reference repositories (read-only reference, never committed)
+# Local read-only reference repositories
 /references/
 
-# Gradle & Android Studio
+# Gradle & Kotlin build outputs
 .gradle/
+.kotlin/
 **/build/
+build/
+gradle-app.setting
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+
+# Local Android SDK & environment overrides
 local.properties
+.env
+.env.*
+*.env
+
+# Android Studio / IntelliJ IDEA / VS Code
 .idea/
 *.iml
-*.jks
-*.keystore
+*.ipr
+*.iws
+.navigation/
 captures/
 .externalNativeBuild/
 .cxx/
+output.json
+.vscode/
+
+# Signing keys, certificates & packaged binaries
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Runtime logs, crash dumps & profiling traces
 *.log
+*.log.*
+*.hprof
+hs_err_pid*.log
+replay_pid*.log
+
+# OS metadata & editor backups
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
