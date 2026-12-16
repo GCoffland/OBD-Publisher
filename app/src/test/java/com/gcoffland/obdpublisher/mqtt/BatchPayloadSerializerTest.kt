@@ -31,9 +31,24 @@ class BatchPayloadSerializerTest {
             PendingReading(
                 id = 3L,
                 tsMs = 1797359824585L,
+                metric = "obd_standard",
+                valNum = null,
+                valStr = "OBD-II"
+            ),
+            // Placeholder/empty rows must NEVER be emitted into MQTT JSON
+            PendingReading(
+                id = 4L,
+                tsMs = 1797359824590L,
                 metric = "fuel_trim_long_sec_b3",
                 valNum = null,
                 valStr = "N/A"
+            ),
+            PendingReading(
+                id = 5L,
+                tsMs = 1797359824595L,
+                metric = "missing_metric",
+                valNum = null,
+                valStr = null
             )
         )
 
@@ -55,8 +70,8 @@ class BatchPayloadSerializerTest {
 
         val third = parsed.getJSONObject(2)
         assertEquals(1797359824585L, third.getLong("ts"))
-        assertEquals("fuel_trim_long_sec_b3", third.getString("m"))
-        assertEquals("N/A", third.getString("v"))
+        assertEquals("obd_standard", third.getString("m"))
+        assertEquals("OBD-II", third.getString("v"))
         assertTrue(third.get("v") is String)
     }
 

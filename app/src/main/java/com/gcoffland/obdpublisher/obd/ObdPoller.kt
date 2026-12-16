@@ -1,5 +1,6 @@
 package com.gcoffland.obdpublisher.obd
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -7,7 +8,6 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
-import android.Manifest
 import com.gcoffland.obdpublisher.config.DaemonConfig
 import com.gcoffland.obdpublisher.log.AppLogger
 import com.gcoffland.obdpublisher.log.LogCategory
@@ -48,6 +48,70 @@ data class ObdTestResult(
     val title: String,
     val message: String
 )
+
+/**
+ * Tracks consecutive dead-PID replies ("NO DATA", "?") per PID during a single drive session:
+ * - Resets a PID's strike count to 0 whenever a valid reading is decoded for that PID.
+ * - Requires proof that the ECU bus is still answering other PIDs (busSuccessEpoch advancing)
+ *   before incrementing strikes 2 and 3, so turning the engine off does not falsely prune
+ *   working PIDs before engineOffTimeoutSec triggers.
+ */
+class PidPruneTracker(private val maxConsecutiveStrikes: Int = 3) {
+    private data class StrikeState(
+        val strikes: Int,
+        val lastStrikeBusEpoch: Long
+    )
+
+    private var busSuccessEpoch: Long = 1L // Starts at 1 after 0100 discovery succeeded
+    private val strikesByPid = HashMap<Int, StrikeState>()
+    private val prunedPids = LinkedHashSet<Int>()
+
+    fun isPruned(pid: Int): Boolean = pid in prunedPids
+
+    fun prunedSet(): Set<Int> = prunedPids.toSet()
+
+    fun recordValidReply(pid: Int) {
+        busSuccessEpoch++
+        strikesByPid.remove(pid)
+    }
+
+    /**
+     * Records a NO DATA or ? response for pid.
+     * Returns true if this strike just pruned the PID for the remainder of the drive.
+     */
+    fun recordDeadReply(pid: Int, errorToken: String): Boolean {
+        if (pid in prunedPids) return false
+        val normalized = errorToken.uppercase()
+        val isDeadPidToken = normalized.contains("NO DATA") ||
+            normalized.contains("NODATA") ||
+            normalized == "?"
+        if (!isDeadPidToken) return false
+
+        val prev = strikesByPid[pid]
+        val nextStrikes = if (prev == null) {
+            1
+        } else if (busSuccessEpoch > prev.lastStrikeBusEpoch) {
+            prev.strikes + 1
+        } else {
+            // Entire ECU bus has not answered any PID since our previous strike (e.g. engine off)
+            prev.strikes
+        }
+
+        if (nextStrikes >= maxConsecutiveStrikes) {
+            strikesByPid.remove(pid)
+            prunedPids.add(pid)
+            return true
+        }
+
+        strikesByPid[pid] = StrikeState(strikes = nextStrikes, lastStrikeBusEpoch = busSuccessEpoch)
+        return false
+    }
+}
+
+private sealed class SinglePidPollResult {
+    data class ValidReadings(val readings: List<DecodedReading>) : SinglePidPollResult()
+    data class SkippedInvalid(val reasonToken: String, val prunedNow: Boolean) : SinglePidPollResult()
+}
 
 class ObdPoller(
     private val context: Context,
@@ -110,40 +174,42 @@ class ObdPoller(
             AppLogger.i(LogCategory.OBD, "ELM327 initialized. Adapter identity: $firmware")
 
             // 2. Dynamic Supported-PID Bitmask Discovery (0100..01C0)
-            val discoveredPids = discoverSupportedMode01Pids(input, output)
-            val staticPids = discoveredPids.filter { ObdPidCatalog.classifyPidTier(it) == PollTier.STATIC }
-            val fastPids = discoveredPids.filter { ObdPidCatalog.classifyPidTier(it) == PollTier.FAST }
-            val slowPids = discoveredPids.filter { ObdPidCatalog.classifyPidTier(it) == PollTier.SLOW }
-            val supportsPid42 = 0x42 in discoveredPids
-
-            AppLogger.i(
-                LogCategory.OBD,
-                "Supported PID discovery complete: total=${discoveredPids.size} " +
-                    "(static=${staticPids.size}, fast=${fastPids.size}, slow=${slowPids.size}, pid0142=$supportsPid42) " +
-                    "PIDs=${discoveredPids.joinToString(",") { String.format("0x%02X", it) }}"
-            )
-
+            var discoveredPids = discoverSupportedMode01Pids(input, output)
             if (discoveredPids.isEmpty()) {
                 AppLogger.w(LogCategory.OBD, "ECU returned 0 supported PIDs (ignition/engine likely off).")
-                // Wait up to engineOffTimeoutSec retrying 0100 before declaring engine off
                 val deadline = System.currentTimeMillis() + (configProvider().engineOffTimeoutSec * 1000L)
-                var retryDiscovered = emptySet<Int>()
-                while (System.currentTimeMillis() < deadline && retryDiscovered.isEmpty()) {
+                while (System.currentTimeMillis() < deadline && discoveredPids.isEmpty()) {
                     delay(2500L)
-                    retryDiscovered = discoverSupportedMode01Pids(input, output)
+                    discoveredPids = discoverSupportedMode01Pids(input, output)
                 }
-                if (retryDiscovered.isEmpty()) {
+                if (discoveredPids.isEmpty()) {
                     onEngineOffDetected("ECU did not respond to 0100 within ${configProvider().engineOffTimeoutSec}s")
                     return
                 }
             }
 
+            // Strict intersection with ECU bitmask: never add unsupported fallback PIDs
+            val dataPids = discoveredPids.filterNot { it % 0x20 == 0 }
+            val staticPids = dataPids.filter { ObdPidCatalog.classifyPidTier(it) == PollTier.STATIC }
+            val activeFastPids = dataPids.filter { ObdPidCatalog.classifyPidTier(it) == PollTier.FAST }.toMutableList()
+            val activeSlowPids = dataPids.filter { ObdPidCatalog.classifyPidTier(it) == PollTier.SLOW }.toMutableList()
+            var useAtrvFallback = 0x42 !in dataPids
+
+            AppLogger.i(
+                LogCategory.OBD,
+                "Supported PID discovery complete: total=${dataPids.size} " +
+                    "(static=${staticPids.size}, fast=${activeFastPids.size}, slow=${activeSlowPids.size}, atrvFallback=$useAtrvFallback) " +
+                    "PIDs=${dataPids.joinToString(",") { String.format("0x%02X", it) }}"
+            )
+
+            val pruneTracker = PidPruneTracker(maxConsecutiveStrikes = 3)
+
             var liveStats = ObdLiveStats(
                 connected = true,
                 adapterFirmware = firmware,
-                supportedPidCount = discoveredPids.size,
-                fastPidCount = fastPids.size,
-                slowPidCount = slowPids.size
+                supportedPidCount = staticPids.size + activeFastPids.size + activeSlowPids.size,
+                fastPidCount = activeFastPids.size,
+                slowPidCount = activeSlowPids.size
             )
             onStatsUpdated(liveStats)
 
@@ -164,18 +230,19 @@ class ObdPoller(
             // 3. Static Tier: Poll ONCE per drive on connect
             val initialUnitSystem = if (configProvider().useImperialUnits) UnitSystem.IMPERIAL else UnitSystem.METRIC
             for (pid in staticPids) {
-                val readings = pollSinglePid(input, output, pid, initialUnitSystem, configProvider().verboseLogging)
-                if (readings != null) {
-                    lastValidEcuReplyMs = System.currentTimeMillis()
-                    pendingMicroBatch.addAll(readings)
+                when (val res = pollSinglePid(input, output, pid, initialUnitSystem, configProvider().verboseLogging, pruneTracker)) {
+                    is SinglePidPollResult.ValidReadings -> {
+                        lastValidEcuReplyMs = System.currentTimeMillis()
+                        pendingMicroBatch.addAll(res.readings)
+                    }
+                    is SinglePidPollResult.SkippedInvalid -> Unit
                 }
             }
             flushMicroBatch(force = true)
 
             // 4. Continuous 3-Tier Fast + Slow Polling Loop
-            val effectiveFastPids = if (fastPids.isNotEmpty()) fastPids else listOf(0x0C, 0x0D)
             var lastSlowCycleStartMs = 0L
-            var slowCursor = slowPids.size // Start due for initial slow sweep
+            var slowCursor = activeSlowPids.size // Start due for initial slow sweep
             var atrvPendingForSlowSweep = false
             var fastQueriesInWindow = 0L
             var hzWindowStartMs = System.currentTimeMillis()
@@ -185,20 +252,30 @@ class ObdPoller(
                 val unitSys = if (activeCfg.useImperialUnits) UnitSystem.IMPERIAL else UnitSystem.METRIC
                 val verbose = activeCfg.verboseLogging
 
-                // Fast Tier sweep
-                for (pid in effectiveFastPids) {
+                // Fast Tier sweep (snapshot list so dead-PID pruning can mutate activeFastPids safely)
+                for (pid in activeFastPids.toList()) {
                     if (!kotlin.coroutines.coroutineContext.isActive) break
-                    val readings = pollSinglePid(input, output, pid, unitSys, verbose)
+                    val res = pollSinglePid(input, output, pid, unitSys, verbose, pruneTracker)
                     fastQueriesInWindow++
-                    if (readings != null) {
-                        lastValidEcuReplyMs = System.currentTimeMillis()
-                        pendingMicroBatch.addAll(readings)
-                        liveStats = updatePreviewStats(liveStats, readings, unitSys)
-                    } else {
-                        checkEngineOffTimeout(lastValidEcuReplyMs, activeCfg.engineOffTimeoutSec)?.let { reason ->
-                            flushMicroBatch(force = true)
-                            onEngineOffDetected(reason)
-                            return
+                    when (res) {
+                        is SinglePidPollResult.ValidReadings -> {
+                            lastValidEcuReplyMs = System.currentTimeMillis()
+                            pendingMicroBatch.addAll(res.readings)
+                            liveStats = updatePreviewStats(liveStats, res.readings, unitSys)
+                        }
+                        is SinglePidPollResult.SkippedInvalid -> {
+                            if (res.prunedNow) {
+                                activeFastPids.remove(pid)
+                                liveStats = liveStats.copy(
+                                    supportedPidCount = staticPids.size + activeFastPids.size + activeSlowPids.size,
+                                    fastPidCount = activeFastPids.size
+                                )
+                            }
+                            checkEngineOffTimeout(lastValidEcuReplyMs, activeCfg.engineOffTimeoutSec)?.let { reason ->
+                                flushMicroBatch(force = true)
+                                onEngineOffDetected(reason)
+                                return
+                            }
                         }
                     }
                     flushMicroBatch(force = false)
@@ -206,28 +283,43 @@ class ObdPoller(
 
                 // Interleave Slow Tier PIDs (1 slow PID per fast sweep so fast polling never stalls)
                 val now = System.currentTimeMillis()
-                if (slowCursor >= slowPids.size && !atrvPendingForSlowSweep) {
+                if (slowCursor >= activeSlowPids.size && !atrvPendingForSlowSweep) {
                     if (lastSlowCycleStartMs == 0L || (now - lastSlowCycleStartMs) >= activeCfg.slowPollIntervalMs) {
                         lastSlowCycleStartMs = now
                         slowCursor = 0
-                        atrvPendingForSlowSweep = !supportsPid42
+                        atrvPendingForSlowSweep = useAtrvFallback
                     }
                 }
 
-                if (slowCursor < slowPids.size) {
-                    val slowPid = slowPids[slowCursor++]
-                    val readings = pollSinglePid(input, output, slowPid, unitSys, verbose)
-                    if (readings != null) {
-                        lastValidEcuReplyMs = System.currentTimeMillis()
-                        pendingMicroBatch.addAll(readings)
-                        liveStats = updatePreviewStats(liveStats, readings, unitSys)
-                        if (slowPid == 0x42 && readings.none { it.metric == "ecu_voltage" }) {
-                            atrvPendingForSlowSweep = true
+                if (slowCursor < activeSlowPids.size) {
+                    val slowPid = activeSlowPids[slowCursor]
+                    when (val res = pollSinglePid(input, output, slowPid, unitSys, verbose, pruneTracker)) {
+                        is SinglePidPollResult.ValidReadings -> {
+                            slowCursor++
+                            lastValidEcuReplyMs = System.currentTimeMillis()
+                            pendingMicroBatch.addAll(res.readings)
+                            liveStats = updatePreviewStats(liveStats, res.readings, unitSys)
                         }
-                    } else if (slowPid == 0x42) {
-                        atrvPendingForSlowSweep = true
+                        is SinglePidPollResult.SkippedInvalid -> {
+                            if (res.prunedNow) {
+                                activeSlowPids.removeAt(slowCursor)
+                                if (slowPid == 0x42) {
+                                    useAtrvFallback = true
+                                    atrvPendingForSlowSweep = true
+                                }
+                                liveStats = liveStats.copy(
+                                    supportedPidCount = staticPids.size + activeFastPids.size + activeSlowPids.size,
+                                    slowPidCount = activeSlowPids.size
+                                )
+                            } else {
+                                slowCursor++
+                                if (slowPid == 0x42) {
+                                    atrvPendingForSlowSweep = true
+                                }
+                            }
+                        }
                     }
-                    if (slowCursor >= slowPids.size && !atrvPendingForSlowSweep) {
+                    if (slowCursor >= activeSlowPids.size && !atrvPendingForSlowSweep) {
                         slowCycleCounter.incrementAndGet()
                     }
                 } else if (atrvPendingForSlowSweep) {
@@ -265,6 +357,10 @@ class ObdPoller(
                 if (sleepMs > 0L) {
                     flushMicroBatch(force = true)
                     delay(sleepMs)
+                } else if (activeFastPids.isEmpty() && slowCursor >= activeSlowPids.size && !atrvPendingForSlowSweep) {
+                    // Prevent busy-spin if an ECU supports zero Fast PIDs and Slow Tier is waiting
+                    flushMicroBatch(force = true)
+                    delay(100L)
                 }
             }
         } catch (ce: CancellationException) {
@@ -420,8 +516,9 @@ class ObdPoller(
         output: OutputStream,
         pid: Int,
         unitSystem: UnitSystem,
-        verbose: Boolean
-    ): List<DecodedReading>? {
+        verbose: Boolean,
+        pruneTracker: PidPruneTracker
+    ): SinglePidPollResult {
         val cmd = String.format("01%02X", pid and 0xFF)
         val raw = sendElmCommand(input, output, cmd, 1500L)
         val captureTs = System.currentTimeMillis()
@@ -436,19 +533,40 @@ class ObdPoller(
                 for (payload in outcome.payloads) {
                     decoded.addAll(ObdPidCatalog.decodePidPayload(pid, payload, unitSystem, captureTs))
                 }
-                // Deduplicate by metric name if multiple ECUs responded to the same PID
-                decoded.distinctBy { it.metric }
+                val distinct = decoded.distinctBy { it.metric }
+                if (distinct.isEmpty()) {
+                    val errs = totalElmErrors.incrementAndGet()
+                    AppLogger.w(
+                        LogCategory.OBD,
+                        "Skipped truncated/undecodable Mode 01 reply on $cmd (raw='${raw.replace("\r", " ").trim()}', totalErrors=$errs)"
+                    )
+                    SinglePidPollResult.SkippedInvalid("TRUNCATED", prunedNow = false)
+                } else {
+                    pruneTracker.recordValidReply(pid)
+                    SinglePidPollResult.ValidReadings(distinct)
+                }
             }
             is ElmParseOutcome.ElmError -> {
                 val errs = totalElmErrors.incrementAndGet()
-                if (verbose || errs % 25L == 1L) {
-                    AppLogger.w(LogCategory.OBD, "ELM error on $cmd: ${outcome.errorToken} (total=$errs)")
+                val prunedNow = pruneTracker.recordDeadReply(pid, outcome.errorToken)
+                if (prunedNow) {
+                    val pidHex = String.format("0x%02X", pid and 0xFF)
+                    val metricDesc = ObdPidCatalog.describePidMetrics(pid)
+                    AppLogger.w(
+                        LogCategory.OBD,
+                        "Pruned unresponsive PID $pidHex ($metricDesc)"
+                    )
+                } else if (verbose || errs % 25L == 1L) {
+                    AppLogger.w(LogCategory.OBD, "Skipped invalid reply on $cmd: ${outcome.errorToken} (total=$errs)")
                 }
-                null
+                SinglePidPollResult.SkippedInvalid(outcome.errorToken, prunedNow = prunedNow)
             }
             is ElmParseOutcome.Empty -> {
-                totalElmErrors.incrementAndGet()
-                null
+                val errs = totalElmErrors.incrementAndGet()
+                if (verbose || errs % 25L == 1L) {
+                    AppLogger.w(LogCategory.OBD, "Skipped empty reply on $cmd (total=$errs)")
+                }
+                SinglePidPollResult.SkippedInvalid("EMPTY", prunedNow = false)
             }
         }
     }
@@ -463,7 +581,11 @@ class ObdPoller(
         if (verbose) {
             AppLogger.d(LogCategory.OBD, "POLL TX='ATRV' -> RX='${raw.replace("\r", " ").trim()}'")
         }
-        val volts = ElmProtocolParser.parseAtrvVoltage(raw) ?: return null
+        val volts = ElmProtocolParser.parseAtrvVoltage(raw)
+        if (volts == null || !volts.isFinite()) {
+            AppLogger.w(LogCategory.OBD, "Skipped invalid ATRV reply: '${raw.replace("\r", " ").trim()}'")
+            return null
+        }
         return DecodedReading(
             timestampMs = ts,
             pid = 0x42,
@@ -541,7 +663,7 @@ class ObdPoller(
         }
 
         /**
-         * One-shot diagnostic check invoked from Status Tab ("Test OBD Connection").
+         * One-shot diagnostic check invoked from Status Tab ("Test OBD").
          * Runs ATZ, ATRV, and 0100 and returns firmware identity, supply voltage, and PID count.
          */
         @SuppressLint("MissingPermission")
@@ -552,7 +674,7 @@ class ObdPoller(
                     return@withContext ObdTestResult(
                         success = false,
                         title = "OBD Test Failed",
-                        message = "No OBD Bluetooth adapter selected. Choose your paired OBDLink MX+ in the Settings tab first."
+                        message = "No OBD Bluetooth adapter selected. Choose your paired OBD-II adapter in the Settings tab first."
                     )
                 }
                 if (!hasBluetoothConnectPermission(context)) {

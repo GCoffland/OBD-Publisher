@@ -157,4 +157,33 @@ class ObdPidCatalogTest {
         assertEquals(PollTier.SLOW, ObdPidCatalog.classifyPidTier(0x42))   // ecu_voltage
         assertTrue(ObdPidCatalog.allKnownMode01Pids().size > 100)
     }
+
+    @Test
+    fun strictRealDataOnly_truncatedPayloadsAndDeadPidPruning() {
+        // Truncated 1-byte reply for 2-byte PID 0x0C -> skipped completely (empty list, no 0 or "N/A")
+        val truncatedRpm = ObdPidCatalog.decodePidPayload(0x0C, byteArrayOf(0x21), UnitSystem.IMPERIAL)
+        assertTrue(truncatedRpm.isEmpty())
+
+        // Multi-sub-item PID 0x6D with only Bank A bytes (6 bytes) -> Bank A decoded, Bank B skipped (no "N/A")
+        val bankAOnly = byteArrayOf(0x03, 0x01, 0x90.toByte(), 0x01, 0xF4.toByte(), 115)
+        val decoded6D = ObdPidCatalog.decodePidPayload(0x6D, bankAOnly, UnitSystem.IMPERIAL)
+        assertEquals(setOf("rail_pressure_cmd_a", "rail_pressure_a", "rail_temp_a"), decoded6D.map { it.metric }.toSet())
+
+        // PidPruneTracker: prunes dead PID 0x42 after 3 consecutive NO DATA / ? strikes while bus is alive
+        val tracker = PidPruneTracker(maxConsecutiveStrikes = 3)
+        org.junit.Assert.assertFalse(tracker.recordDeadReply(0x42, "NO DATA"))
+        tracker.recordValidReply(0x0C) // Other PID succeeds -> bus is alive
+        org.junit.Assert.assertFalse(tracker.recordDeadReply(0x42, "?"))
+        tracker.recordValidReply(0x0C)
+        assertTrue(tracker.recordDeadReply(0x42, "NO DATA")) // 3rd consecutive failure -> pruned!
+        assertTrue(tracker.isPruned(0x42))
+
+        // Valid reply in between resets consecutive strike counter
+        org.junit.Assert.assertFalse(tracker.recordDeadReply(0x2F, "NO DATA"))
+        tracker.recordValidReply(0x0C)
+        org.junit.Assert.assertFalse(tracker.recordDeadReply(0x2F, "NO DATA"))
+        tracker.recordValidReply(0x2F) // Recovered! Counter resets to 0
+        org.junit.Assert.assertFalse(tracker.recordDeadReply(0x2F, "NO DATA"))
+        org.junit.Assert.assertFalse(tracker.isPruned(0x2F))
+    }
 }

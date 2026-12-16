@@ -18,6 +18,7 @@ It connects directly to a Classic Bluetooth SPP ELM327 / STN2120 adapter (such a
   - Connects via RFCOMM SPP (`00001101-0000-1000-8000-00805F9B34FB`) with automatic wake-up retry backoff for sleeping adapters.
   - Dynamically discovers all supported Mode `01` PIDs (`0100` through `01C0`), merging bitmasks across multiple responding ECUs (e.g., ECM + TCM) and reassembling multi-frame ISO-TP CAN responses.
   - Polls **instantaneous** ECU readings (never averaged on the phone), stamped with the exact epoch millisecond the ECU replied.
+  - **Strict Real-Data-Only Guarantee (Zero Placeholders):** Only schedules PIDs advertised in the ECU's `0100`–`01C0` bitmasks; skips and logs `NO DATA`, `?`, `ERROR`, `STOPPED`, empty, or truncated replies without ever emitting `0`, `null`, `"N/A"`, or stale previous values; and automatically prunes dead PIDs for the rest of the drive after 3 consecutive `NO DATA` / `?` responses.
   - Uses `fr3ts0n/AndrOBD`-compatible `snake_case` metric names and supports **US Imperial (`°F`, `mph`, `psi`, `mi`)** or **Metric (`°C`, `km/h`, `kPa`, `km`)** units, plus `ATRV` supply voltage fallback when PID `0142` is unsupported.
 
 - **Decoupled SQLite Store-and-Forward Queue & Burst Uploader:**

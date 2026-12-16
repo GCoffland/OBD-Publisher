@@ -40,22 +40,31 @@ class TelemetryRepository private constructor(context: Context) {
 
     suspend fun enqueueReadings(readings: List<DecodedReading>, maxCacheRows: Int) {
         if (readings.isEmpty()) return
-        val entities = readings.map { r ->
+        val entities = readings.mapNotNull { r ->
+            if (r.metric.isBlank()) return@mapNotNull null
             when (val v = r.value) {
-                is DecodedValue.Numeric -> PendingReading(
-                    tsMs = r.timestampMs,
-                    metric = r.metric,
-                    valNum = v.value,
-                    valStr = null
-                )
-                is DecodedValue.Text -> PendingReading(
-                    tsMs = r.timestampMs,
-                    metric = r.metric,
-                    valNum = null,
-                    valStr = v.value
-                )
+                is DecodedValue.Numeric -> {
+                    if (!v.value.isFinite()) null
+                    else PendingReading(
+                        tsMs = r.timestampMs,
+                        metric = r.metric,
+                        valNum = v.value,
+                        valStr = null
+                    )
+                }
+                is DecodedValue.Text -> {
+                    val trimmed = v.value.trim()
+                    if (trimmed.isEmpty() || trimmed.equals("N/A", ignoreCase = true)) null
+                    else PendingReading(
+                        tsMs = r.timestampMs,
+                        metric = r.metric,
+                        valNum = null,
+                        valStr = trimmed
+                    )
+                }
             }
         }
+        if (entities.isEmpty()) return
         dao.insertAll(entities)
         insertsSinceCapCheck += entities.size
         if (insertsSinceCapCheck >= 500) {

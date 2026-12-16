@@ -32,7 +32,7 @@ data class DecodedReading(
 )
 
 sealed class PidConversion(val unit: String) {
-    abstract fun convert(raw: Long): DecodedValue
+    abstract fun convert(raw: Long): DecodedValue?
 
     class Linear(
         val factor: Int,
@@ -41,9 +41,10 @@ sealed class PidConversion(val unit: String) {
         val physOffset: Int,
         unit: String
     ) : PidConversion(unit) {
-        override fun convert(raw: Long): DecodedValue {
-            if (divider == 0) return DecodedValue.Numeric(0.0)
+        override fun convert(raw: Long): DecodedValue? {
+            if (divider == 0) return null
             val exact = ((raw + offset).toDouble() * factor.toDouble() / divider.toDouble()) + physOffset.toDouble()
+            if (!exact.isFinite()) return null
             val rounded = BigDecimal.valueOf(exact)
                 .setScale(4, RoundingMode.HALF_UP)
                 .stripTrailingZeros()
@@ -57,7 +58,7 @@ sealed class PidConversion(val unit: String) {
     }
 
     class Ascii : PidConversion("") {
-        override fun convert(raw: Long): DecodedValue = DecodedValue.Text(raw.toString())
+        override fun convert(raw: Long): DecodedValue? = null
     }
 }
 
@@ -78,10 +79,12 @@ data class ObdDataItemDef(
     fun decode(payload: ByteArray, unitSystem: UnitSystem): Pair<DecodedValue, String>? {
         val cnv = if (unitSystem == UnitSystem.IMPERIAL) imperialConversion else metricConversion
         if (cnv is PidConversion.Ascii) {
-            if (byteOffset >= payload.size) return null
-            val len = if (byteLength <= 0) (payload.size - byteOffset) else minOf(byteLength, payload.size - byteOffset)
+            if (byteOffset < 0 || byteOffset >= payload.size) return null
+            val len = if (byteLength <= 0) (payload.size - byteOffset) else (payload.size - byteOffset).coerceAtMost(byteLength)
+            if (byteLength > 0 && byteOffset + byteLength > payload.size) return null
             val text = String(payload, byteOffset, len, StandardCharsets.US_ASCII)
                 .trim { it <= ' ' || it == '\u0000' }
+            if (text.isEmpty() || text.equals("N/A", ignoreCase = true)) return null
             return DecodedValue.Text(text) to cnv.unit
         }
 
@@ -101,14 +104,15 @@ data class ObdDataItemDef(
             else -> (1L shl bitLength) - 1L
         }
         raw = (raw and widthMask) and bitMask
-        return cnv.convert(raw) to cnv.unit
+        val converted = cnv.convert(raw) ?: return null
+        return converted to cnv.unit
     }
 }
 
 /**
  * Loads the complete SAE J1979 Mode 01 PID catalog and Metric/Imperial conversions
  * referenced from fr3ts0n/AndrOBD (pids.csv & conversions.csv) for 100% snake_case
- * metric name and formula compatibility with vehicledata.obd_telemetry.
+ * metric name and formula compatibility.
  */
 object ObdPidCatalog {
 
@@ -158,6 +162,11 @@ object ObdPidCatalog {
 
     fun allKnownMode01Pids(): Set<Int> = mode01ByPid.keys
 
+    fun describePidMetrics(pid: Int): String {
+        val names = getItemsForPid(pid).map { it.mnemonic }
+        return if (names.isEmpty()) String.format("pid_%02x", pid) else names.joinToString(", ")
+    }
+
     fun classifyPidTier(pid: Int): PollTier {
         val items = getItemsForPid(pid)
         if (items.isEmpty()) return PollTier.SLOW
@@ -172,9 +181,9 @@ object ObdPidCatalog {
         unitSystem: UnitSystem,
         timestampMs: Long = System.currentTimeMillis()
     ): List<DecodedReading> {
+        if (payload.isEmpty()) return emptyList()
         val defs = mode01ByPid[pid]
         if (defs.isNullOrEmpty()) {
-            if (payload.isEmpty()) return emptyList()
             var raw = 0L
             val count = minOf(payload.size, 4)
             for (i in 0 until count) {
