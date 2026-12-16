@@ -1,0 +1,15 @@
+# Reference repositories (read-only reference, never committed)
+/references/
+
+# Gradle & Android Studio
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+*.jks
+*.keystore
+captures/
+.externalNativeBuild/
+.cxx/
+*.log
