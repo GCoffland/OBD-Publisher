@@ -134,7 +134,7 @@ class StatusFragment : Fragment() {
             if (DaemonStateStore.current.phase != DaemonPhase.IDLE) {
                 Snackbar.make(
                     binding.root,
-                    "Stop the active streaming daemon before running a standalone OBD test.",
+                    "Stop the active publisher before running a standalone OBD test.",
                     Snackbar.LENGTH_LONG
                 ).show()
                 return@setOnClickListener
@@ -190,17 +190,17 @@ class StatusFragment : Fragment() {
             DaemonPhase.IDLE -> {
                 binding.tvStateBadge.setBackgroundColor(Color.parseColor("#E0E0E0"))
                 binding.tvStateBadge.setTextColor(Color.parseColor("#212121"))
-                binding.btnStartStopDaemon.text = "Start Daemon"
+                binding.btnStartStopDaemon.text = "Start Publisher"
             }
             DaemonPhase.CONNECTING_OBD -> {
                 binding.tvStateBadge.setBackgroundColor(Color.parseColor("#FFF3CD"))
                 binding.tvStateBadge.setTextColor(Color.parseColor("#664D03"))
-                binding.btnStartStopDaemon.text = "Stop Daemon"
+                binding.btnStartStopDaemon.text = "Stop Publisher"
             }
             DaemonPhase.STREAMING -> {
                 binding.tvStateBadge.setBackgroundColor(Color.parseColor("#D1E7DD"))
                 binding.tvStateBadge.setTextColor(Color.parseColor("#0F5132"))
-                binding.btnStartStopDaemon.text = "Stop Daemon"
+                binding.btnStartStopDaemon.text = "Stop Publisher"
             }
             DaemonPhase.FLUSHING -> {
                 binding.tvStateBadge.setBackgroundColor(Color.parseColor("#CFE2FF"))

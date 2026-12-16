@@ -93,7 +93,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Daemon State"
+                        android:text="Publisher State"
                         android:textAppearance="?attr/textAppearanceTitleMedium"
                         android:textStyle="bold" />
 
@@ -327,7 +327,7 @@
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
             android:paddingVertical="12dp"
-            android:text="Start Daemon" />
+            android:text="Start Publisher" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnFlushCacheNow"
