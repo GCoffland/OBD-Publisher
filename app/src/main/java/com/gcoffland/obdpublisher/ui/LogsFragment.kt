@@ -45,7 +45,7 @@ class LogsFragment : Fragment() {
     private var latestVisibleEntries: List<LogEntry> = emptyList()
 
     private enum class FilterMode {
-        ALL, ERROR, TRIGGER, OBD, SQLITE, MQTT, MTLS
+        ALL, ERROR, TRIGGER, OBD, OPTIMIZER, SQLITE, MQTT, MTLS
     }
 
     private val createDocumentLauncher = registerForActivityResult(
@@ -96,6 +96,7 @@ class LogsFragment : Fragment() {
                 R.id.chipError -> FilterMode.ERROR
                 R.id.chipTrigger -> FilterMode.TRIGGER
                 R.id.chipObd -> FilterMode.OBD
+                R.id.chipOptimizer -> FilterMode.OPTIMIZER
                 R.id.chipSqlite -> FilterMode.SQLITE
                 R.id.chipMqtt -> FilterMode.MQTT
                 R.id.chipMtls -> FilterMode.MTLS
@@ -143,6 +144,7 @@ class LogsFragment : Fragment() {
             FilterMode.ERROR -> allEntries.filter { it.level == LogLevel.ERROR || it.level == LogLevel.WARN }
             FilterMode.TRIGGER -> allEntries.filter { it.category == LogCategory.TRIGGER || it.category == LogCategory.SERVICE }
             FilterMode.OBD -> allEntries.filter { it.category == LogCategory.OBD || it.category == LogCategory.BT }
+            FilterMode.OPTIMIZER -> allEntries.filter { it.category == LogCategory.OPTIMIZER }
             FilterMode.SQLITE -> allEntries.filter { it.category == LogCategory.SQLITE || it.category == LogCategory.UPLOAD }
             FilterMode.MQTT -> allEntries.filter { it.category == LogCategory.MQTT || it.category == LogCategory.UPLOAD }
             FilterMode.MTLS -> allEntries.filter { it.category == LogCategory.MTLS }

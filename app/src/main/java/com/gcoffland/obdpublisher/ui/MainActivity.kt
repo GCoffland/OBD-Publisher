@@ -33,10 +33,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.viewPager.adapter = DaemonTabsAdapter(this)
-        binding.viewPager.offscreenPageLimit = 2
+        binding.viewPager.offscreenPageLimit = 3
 
         val tabTitles = listOf(
             getString(R.string.tab_status),
+            getString(R.string.tab_data),
             getString(R.string.tab_settings),
             getString(R.string.tab_logs)
         )
@@ -47,12 +48,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private class DaemonTabsAdapter(activity: AppCompatActivity) : FragmentStateAdapter(activity) {
-        override fun getItemCount(): Int = 3
+        override fun getItemCount(): Int = 4
 
         override fun createFragment(position: Int): Fragment = when (position) {
             0 -> StatusFragment()
-            1 -> SettingsFragment()
-            2 -> LogsFragment()
+            1 -> DataFragment()
+            2 -> SettingsFragment()
+            3 -> LogsFragment()
             else -> StatusFragment()
         }
     }

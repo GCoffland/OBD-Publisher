@@ -50,6 +50,13 @@
                 android:text="OBD" />
 
             <com.google.android.material.chip.Chip
+                android:id="@+id/chipOptimizer"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="OPTIMIZER" />
+
+            <com.google.android.material.chip.Chip
                 android:id="@+id/chipSqlite"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"

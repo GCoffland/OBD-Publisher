@@ -132,7 +132,7 @@ class TelemetryService : Service() {
                     curr.copy(
                         phase = nextPhase,
                         statusDetail = if (stats.connected) {
-                            "Streaming (${stats.supportedPidCount} PIDs @ ${String.format(Locale.US, "%.1f", stats.fastPollHz)} Hz)"
+                            "Streaming (${stats.supportedPidCount} PIDs @ ${String.format(Locale.US, "%.1f", stats.pollRateHz)} Hz)"
                         } else {
                             curr.statusDetail
                         },
@@ -215,8 +215,10 @@ class TelemetryService : Service() {
                 AppLogger.i(
                     LogCategory.SERVICE,
                     "HEARTBEAT | phase=${runtime.phase} | " +
-                        "Poll(fastHz=${String.format(Locale.US, "%.1f", stats.fastPollHz)}, " +
-                        "slowCycles=${stats.slowCyclesCompleted}, elmErrors=${stats.elmErrorCount}) | " +
+                        "Poll(hz=${String.format(Locale.US, "%.1f", stats.pollRateHz)}, " +
+                        "max=${stats.maxSpeedMetricsCount}, timed=${stats.timedMetricsCount}, " +
+                        "static=${stats.staticMetricsCount}, off=${stats.disabledMetricsCount}, " +
+                        "elmErrors=${stats.elmErrorCount}) | " +
                         "SQLite(pending=$pending) | " +
                         "MQTT(state=$mqttState, batchesAcked=$ackedBatches, rowsAcked=$ackedRows)"
                 )
