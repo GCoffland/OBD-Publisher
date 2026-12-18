@@ -242,13 +242,14 @@ class StatusFragment : Fragment() {
         }
 
         binding.tvSupportedPids.text =
-            "Supported PIDs: ${stats.supportedPidCount} (Fast: ${stats.fastPidCount}, Slow: ${stats.slowPidCount})"
+            "Supported PIDs: ${stats.supportedPidCount} (Max: ${stats.maxSpeedMetricsCount}, " +
+                "Timed: ${stats.timedMetricsCount}, Static: ${stats.staticMetricsCount}, Off: ${stats.disabledMetricsCount})"
 
         binding.tvFastPollHz.text = String.format(
             Locale.US,
-            "Fast Poll Rate: %.1f Hz (Slow cycles: %d | ELM errors: %d)",
-            stats.fastPollHz,
-            stats.slowCyclesCompleted,
+            "OBD Poll Rate: %.1f Hz (Polls: %d | ELM errors: %d)",
+            stats.pollRateHz,
+            stats.totalPollsCompleted,
             stats.elmErrorCount
         )
 

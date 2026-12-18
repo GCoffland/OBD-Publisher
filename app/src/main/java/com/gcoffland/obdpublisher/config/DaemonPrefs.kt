@@ -12,8 +12,8 @@ data class DaemonConfig(
     val obdAdapterMac: String = "",
     val obdAdapterName: String = "",
     val useImperialUnits: Boolean = true,
-    val fastPollIntervalMs: Long = 0L,
-    val slowPollIntervalMs: Long = 15_000L,
+    val defaultNewMetricIntervalMs: Long = 0L,
+    val optimizerMinObservationMinutes: Int = 15,
     val engineOffTimeoutSec: Int = 30,
     val triggerBtMacs: Set<String> = emptySet(),
     val carModeTriggerEnabled: Boolean = true,
@@ -30,6 +30,9 @@ data class DaemonConfig(
     val mtlsCertAlias: String = "",
     val verboseLogging: Boolean = false
 ) {
+    val optimizerMinObservationMs: Long
+        get() = optimizerMinObservationMinutes.coerceAtLeast(1) * 60_000L
+
     fun buildBrokerUri(): String = Companion.buildBrokerUri(mqttProtocol, mqttHost, mqttPort)
 
     fun normalizedTopicPrefix(): String = mqttTopicPrefix.trim().trim('/')
@@ -52,7 +55,7 @@ data class DaemonConfig(
     fun redactedSummary(): String = buildString {
         appendLine("obdAdapter=${if (obdAdapterMac.isBlank()) "unset" else "$obdAdapterName ($obdAdapterMac)"}")
         appendLine("units=${if (useImperialUnits) "IMPERIAL (°F, mph, psi, mi)" else "METRIC (°C, km/h, kPa, km)"}")
-        appendLine("fastPollMs=$fastPollIntervalMs, slowPollMs=$slowPollIntervalMs, engineOffTimeoutSec=$engineOffTimeoutSec")
+        appendLine("defaultNewMetricIntervalMs=$defaultNewMetricIntervalMs, optimizerMinObsMin=$optimizerMinObservationMinutes, engineOffTimeoutSec=$engineOffTimeoutSec")
         appendLine("triggerBtMacs=$triggerBtMacs, carModeTrigger=$carModeTriggerEnabled")
         appendLine("uploadIntervalSec=$uploadIntervalSec, maxCacheRows=$maxCacheRows")
         appendLine("brokerUri=${buildBrokerUri().ifEmpty { "(unset)" }}, topicPrefix=${normalizedTopicPrefix().ifEmpty { "(none)" }}, clientId=$mqttClientId")
@@ -176,8 +179,8 @@ class DaemonPrefs private constructor(context: Context) {
             obdAdapterMac = prefs.getString(KEY_OBD_MAC, "")?.trim().orEmpty(),
             obdAdapterName = prefs.getString(KEY_OBD_NAME, "")?.trim().orEmpty(),
             useImperialUnits = prefs.getBoolean(KEY_IMPERIAL_UNITS, true),
-            fastPollIntervalMs = prefs.getLong(KEY_FAST_POLL_MS, 0L).coerceAtLeast(0L),
-            slowPollIntervalMs = prefs.getLong(KEY_SLOW_POLL_MS, 15_000L).coerceAtLeast(500L),
+            defaultNewMetricIntervalMs = prefs.getLong(KEY_DEFAULT_NEW_METRIC_MS, 0L).coerceAtLeast(0L),
+            optimizerMinObservationMinutes = prefs.getInt(KEY_OPTIMIZER_MIN_OBS_MIN, 15).coerceIn(1, 1440),
             engineOffTimeoutSec = prefs.getInt(KEY_ENGINE_OFF_SEC, 30).coerceAtLeast(5),
             triggerBtMacs = prefs.getStringSet(KEY_TRIGGER_MACS, emptySet())?.toSet() ?: emptySet(),
             carModeTriggerEnabled = prefs.getBoolean(KEY_CAR_MODE_TRIGGER, true),
@@ -207,8 +210,8 @@ class DaemonPrefs private constructor(context: Context) {
             .putString(KEY_OBD_MAC, normalized.obdAdapterMac.trim())
             .putString(KEY_OBD_NAME, normalized.obdAdapterName.trim())
             .putBoolean(KEY_IMPERIAL_UNITS, normalized.useImperialUnits)
-            .putLong(KEY_FAST_POLL_MS, normalized.fastPollIntervalMs.coerceAtLeast(0L))
-            .putLong(KEY_SLOW_POLL_MS, normalized.slowPollIntervalMs.coerceAtLeast(500L))
+            .putLong(KEY_DEFAULT_NEW_METRIC_MS, normalized.defaultNewMetricIntervalMs.coerceAtLeast(0L))
+            .putInt(KEY_OPTIMIZER_MIN_OBS_MIN, normalized.optimizerMinObservationMinutes.coerceIn(1, 1440))
             .putInt(KEY_ENGINE_OFF_SEC, normalized.engineOffTimeoutSec.coerceAtLeast(5))
             .putStringSet(KEY_TRIGGER_MACS, normalized.triggerBtMacs)
             .putBoolean(KEY_CAR_MODE_TRIGGER, normalized.carModeTriggerEnabled)
@@ -242,8 +245,8 @@ class DaemonPrefs private constructor(context: Context) {
         private const val KEY_OBD_MAC = "obd_adapter_mac"
         private const val KEY_OBD_NAME = "obd_adapter_name"
         private const val KEY_IMPERIAL_UNITS = "use_imperial_units"
-        private const val KEY_FAST_POLL_MS = "fast_poll_interval_ms"
-        private const val KEY_SLOW_POLL_MS = "slow_poll_interval_ms"
+        private const val KEY_DEFAULT_NEW_METRIC_MS = "default_new_metric_interval_ms"
+        private const val KEY_OPTIMIZER_MIN_OBS_MIN = "optimizer_min_observation_minutes"
         private const val KEY_ENGINE_OFF_SEC = "engine_off_timeout_sec"
         private const val KEY_TRIGGER_MACS = "trigger_bt_macs"
         private const val KEY_CAR_MODE_TRIGGER = "car_mode_trigger_enabled"

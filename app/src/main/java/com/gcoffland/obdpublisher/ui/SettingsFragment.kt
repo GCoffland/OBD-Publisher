@@ -99,8 +99,8 @@ class SettingsFragment : Fragment() {
         updateCertAliasSummary(cfg.mtlsCertAlias)
 
         binding.switchImperialUnits.isChecked = cfg.useImperialUnits
-        binding.etFastPollMs.setText(cfg.fastPollIntervalMs.toString())
-        binding.etSlowPollMs.setText(cfg.slowPollIntervalMs.toString())
+        binding.etDefaultNewMetricIntervalMs.setText(cfg.defaultNewMetricIntervalMs.toString())
+        binding.etOptimizerMinObsMinutes.setText(cfg.optimizerMinObservationMinutes.toString())
         binding.etEngineOffSec.setText(cfg.engineOffTimeoutSec.toString())
 
         binding.switchCarModeTrigger.isChecked = cfg.carModeTriggerEnabled
@@ -121,8 +121,8 @@ class SettingsFragment : Fragment() {
     }
 
     private fun persistFormFields(showConfirmation: Boolean) {
-        val fastMs = binding.etFastPollMs.text?.toString()?.trim()?.toLongOrNull() ?: 0L
-        val slowMs = binding.etSlowPollMs.text?.toString()?.trim()?.toLongOrNull() ?: 15_000L
+        val defaultNewMs = binding.etDefaultNewMetricIntervalMs.text?.toString()?.trim()?.toLongOrNull() ?: 0L
+        val optimizerMinObsMin = binding.etOptimizerMinObsMinutes.text?.toString()?.trim()?.toIntOrNull() ?: 15
         val engineOffSec = binding.etEngineOffSec.text?.toString()?.trim()?.toIntOrNull() ?: 30
         val uploadSec = binding.etUploadIntervalSec.text?.toString()?.trim()?.toIntOrNull() ?: 10
         val maxRows = binding.etMaxCacheRows.text?.toString()?.trim()?.toIntOrNull() ?: 500_000
@@ -139,8 +139,8 @@ class SettingsFragment : Fragment() {
         prefs.update { curr ->
             curr.copy(
                 useImperialUnits = binding.switchImperialUnits.isChecked,
-                fastPollIntervalMs = fastMs.coerceAtLeast(0L),
-                slowPollIntervalMs = slowMs.coerceAtLeast(500L),
+                defaultNewMetricIntervalMs = defaultNewMs.coerceAtLeast(0L),
+                optimizerMinObservationMinutes = optimizerMinObsMin.coerceIn(1, 240),
                 engineOffTimeoutSec = engineOffSec.coerceAtLeast(5),
                 carModeTriggerEnabled = binding.switchCarModeTrigger.isChecked,
                 uploadIntervalSec = uploadSec.coerceAtLeast(0),

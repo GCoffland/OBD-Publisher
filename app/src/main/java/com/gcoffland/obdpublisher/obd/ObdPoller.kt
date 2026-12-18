@@ -9,12 +9,14 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import com.gcoffland.obdpublisher.config.DaemonConfig
+import com.gcoffland.obdpublisher.db.MetricProfileRepository
 import com.gcoffland.obdpublisher.log.AppLogger
 import com.gcoffland.obdpublisher.log.LogCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -30,10 +32,12 @@ data class ObdLiveStats(
     val connected: Boolean = false,
     val adapterFirmware: String = "",
     val supportedPidCount: Int = 0,
-    val fastPidCount: Int = 0,
-    val slowPidCount: Int = 0,
-    val fastPollHz: Double = 0.0,
-    val slowCyclesCompleted: Long = 0L,
+    val maxSpeedMetricsCount: Int = 0,
+    val timedMetricsCount: Int = 0,
+    val staticMetricsCount: Int = 0,
+    val disabledMetricsCount: Int = 0,
+    val pollRateHz: Double = 0.0,
+    val totalPollsCompleted: Long = 0L,
     val elmErrorCount: Long = 0L,
     val latestRpm: Double? = null,
     val latestSpeed: Double? = null,
@@ -120,13 +124,14 @@ class ObdPoller(
     private val onStatsUpdated: (ObdLiveStats) -> Unit,
     private val onEngineOffDetected: suspend (String) -> Unit
 ) {
+    private val metricProfileRepo = MetricProfileRepository.getInstance(context)
     private var pollJob: Job? = null
 
     @Volatile
     private var activeSocket: BluetoothSocket? = null
 
     private val totalElmErrors = AtomicLong(0L)
-    private val slowCycleCounter = AtomicLong(0L)
+    private val totalPollsCounter = AtomicLong(0L)
 
     fun start(scope: CoroutineScope) {
         if (pollJob?.isActive == true) return
@@ -157,6 +162,8 @@ class ObdPoller(
             return
         }
 
+        metricProfileRepo.ensureLoaded()
+
         val socket = connectWithRetryBackoff(mac)
         if (socket == null) {
             onStatsUpdated(ObdLiveStats(connected = false))
@@ -164,6 +171,8 @@ class ObdPoller(
             return
         }
         activeSocket = socket
+
+        val observationSession = MetricObservationSession()
 
         try {
             val input = socket.inputStream
@@ -189,33 +198,42 @@ class ObdPoller(
             }
 
             // Strict intersection with ECU bitmask: never add unsupported fallback PIDs
-            val dataPids = discoveredPids.filterNot { it % 0x20 == 0 }
-            val staticPids = dataPids.filter { ObdPidCatalog.classifyPidTier(it) == PollTier.STATIC }
-            val activeFastPids = dataPids.filter { ObdPidCatalog.classifyPidTier(it) == PollTier.FAST }.toMutableList()
-            val activeSlowPids = dataPids.filter { ObdPidCatalog.classifyPidTier(it) == PollTier.SLOW }.toMutableList()
-            var useAtrvFallback = 0x42 !in dataPids
+            val dataPids = discoveredPids.filterNot { it % 0x20 == 0 }.toSet()
+            val initialAtrvFallback = 0x42 !in dataPids
+            val scheduler = MetricDeadlineScheduler(
+                supportedMode01Pids = dataPids,
+                initialUseAtrvForVoltage = initialAtrvFallback
+            )
+            val pruneTracker = PidPruneTracker(maxConsecutiveStrikes = 3)
 
             AppLogger.i(
                 LogCategory.OBD,
                 "Supported PID discovery complete: total=${dataPids.size} " +
-                    "(static=${staticPids.size}, fast=${activeFastPids.size}, slow=${activeSlowPids.size}, atrvFallback=$useAtrvFallback) " +
+                    "(atrvFallback=$initialAtrvFallback) " +
                     "PIDs=${dataPids.joinToString(",") { String.format("0x%02X", it) }}"
             )
 
-            val pruneTracker = PidPruneTracker(maxConsecutiveStrikes = 3)
-
+            val initialSummary = scheduler.summarizeSchedule(
+                metricProfileRepo.scheduleSnapshotFlow.value,
+                configProvider().defaultNewMetricIntervalMs
+            )
             var liveStats = ObdLiveStats(
                 connected = true,
                 adapterFirmware = firmware,
-                supportedPidCount = staticPids.size + activeFastPids.size + activeSlowPids.size,
-                fastPidCount = activeFastPids.size,
-                slowPidCount = activeSlowPids.size
+                supportedPidCount = dataPids.size,
+                maxSpeedMetricsCount = initialSummary.maxSpeedMetricsCount,
+                timedMetricsCount = initialSummary.timedMetricsCount,
+                staticMetricsCount = initialSummary.staticMetricsCount,
+                disabledMetricsCount = initialSummary.disabledMetricsCount
             )
             onStatsUpdated(liveStats)
 
             val pendingMicroBatch = ArrayList<DecodedReading>(64)
             var lastBatchFlushMs = System.currentTimeMillis()
-            var lastValidEcuReplyMs = System.currentTimeMillis()
+            var firstUnrecoveredFailureMs: Long? = null
+            var lastFailureCanaryMs = 0L
+            var queriesInHzWindow = 0L
+            var hzWindowStartMs = System.currentTimeMillis()
 
             suspend fun flushMicroBatch(force: Boolean) {
                 val now = System.currentTimeMillis()
@@ -227,51 +245,87 @@ class ObdPoller(
                 }
             }
 
-            // 3. Static Tier: Poll ONCE per drive on connect
-            val initialUnitSystem = if (configProvider().useImperialUnits) UnitSystem.IMPERIAL else UnitSystem.METRIC
-            for (pid in staticPids) {
-                when (val res = pollSinglePid(input, output, pid, initialUnitSystem, configProvider().verboseLogging, pruneTracker)) {
-                    is SinglePidPollResult.ValidReadings -> {
-                        lastValidEcuReplyMs = System.currentTimeMillis()
-                        pendingMicroBatch.addAll(res.readings)
-                    }
-                    is SinglePidPollResult.SkippedInvalid -> Unit
-                }
-            }
-            flushMicroBatch(force = true)
-
-            // 4. Continuous 3-Tier Fast + Slow Polling Loop
-            var lastSlowCycleStartMs = 0L
-            var slowCursor = activeSlowPids.size // Start due for initial slow sweep
-            var atrvPendingForSlowSweep = false
-            var fastQueriesInWindow = 0L
-            var hzWindowStartMs = System.currentTimeMillis()
-
+            // 3. Continuous Per-PID / Per-Metric Deadline Loop
             while (kotlin.coroutines.coroutineContext.isActive) {
                 val activeCfg = configProvider()
                 val unitSys = if (activeCfg.useImperialUnits) UnitSystem.IMPERIAL else UnitSystem.METRIC
                 val verbose = activeCfg.verboseLogging
+                val defaultNewMs = activeCfg.defaultNewMetricIntervalMs
+                val liveProfiles = metricProfileRepo.scheduleSnapshotFlow.value
 
-                // Fast Tier sweep (snapshot list so dead-PID pruning can mutate activeFastPids safely)
-                for (pid in activeFastPids.toList()) {
+                val nowMs = System.currentTimeMillis()
+                val passPlan = scheduler.buildNextPass(nowMs, liveProfiles, defaultNewMs)
+
+                if (passPlan.isEmpty) {
+                    flushMicroBatch(force = true)
+
+                    // If we are in an active ECU failure streak and no PID is due soon, probe 0100 every 3s
+                    val failStart = firstUnrecoveredFailureMs
+                    if (failStart != null) {
+                        val checkNow = System.currentTimeMillis()
+                        if ((checkNow - lastFailureCanaryMs) >= 3_000L) {
+                            lastFailureCanaryMs = checkNow
+                            val canaryRaw = sendElmCommand(input, output, "0100", 2_000L)
+                            if (ElmProtocolParser.parseSupportedPidsBitmask(0x00, canaryRaw) != null) {
+                                firstUnrecoveredFailureMs = null
+                            }
+                        }
+                        checkEngineOffTimeout(firstUnrecoveredFailureMs, activeCfg.engineOffTimeoutSec)?.let { reason ->
+                            onEngineOffDetected(reason)
+                            return
+                        }
+                    }
+
+                    val sleepMs = scheduler.computeIdleSleepMs(
+                        nowMs = System.currentTimeMillis(),
+                        profiles = metricProfileRepo.scheduleSnapshotFlow.value,
+                        defaultNewIntervalMs = defaultNewMs,
+                        maxIdleSleepMs = 200L
+                    )
+                    if (sleepMs > 0L) {
+                        delay(sleepMs)
+                    }
+                    continue
+                }
+
+                // Poll all due Timed/Static PIDs first, followed by one sweep of Max-Speed (0ms) PIDs
+                for (pid in passPlan.orderedPids) {
                     if (!kotlin.coroutines.coroutineContext.isActive) break
+                    val latestProfiles = metricProfileRepo.scheduleSnapshotFlow.value
                     val res = pollSinglePid(input, output, pid, unitSys, verbose, pruneTracker)
-                    fastQueriesInWindow++
+                    queriesInHzWindow++
+                    totalPollsCounter.incrementAndGet()
+
                     when (res) {
                         is SinglePidPollResult.ValidReadings -> {
-                            lastValidEcuReplyMs = System.currentTimeMillis()
-                            pendingMicroBatch.addAll(res.readings)
+                            firstUnrecoveredFailureMs = null
+                            val captureTs = res.readings.first().timestampMs
                             liveStats = updatePreviewStats(liveStats, res.readings, unitSys)
+
+                            val dueAccepted = scheduler.filterAndCommitPidReadings(
+                                pid = pid,
+                                decodedReadings = res.readings,
+                                captureTs = captureTs,
+                                profiles = latestProfiles,
+                                defaultNewIntervalMs = defaultNewMs
+                            )
+                            if (dueAccepted.isNotEmpty()) {
+                                metricProfileRepo.recordSessionReadings(
+                                    session = observationSession,
+                                    readings = dueAccepted,
+                                    defaultNewIntervalMs = defaultNewMs
+                                )
+                                pendingMicroBatch.addAll(dueAccepted)
+                            }
                         }
                         is SinglePidPollResult.SkippedInvalid -> {
                             if (res.prunedNow) {
-                                activeFastPids.remove(pid)
-                                liveStats = liveStats.copy(
-                                    supportedPidCount = staticPids.size + activeFastPids.size + activeSlowPids.size,
-                                    fastPidCount = activeFastPids.size
-                                )
+                                scheduler.markPidPruned(pid)
                             }
-                            checkEngineOffTimeout(lastValidEcuReplyMs, activeCfg.engineOffTimeoutSec)?.let { reason ->
+                            if (firstUnrecoveredFailureMs == null) {
+                                firstUnrecoveredFailureMs = System.currentTimeMillis()
+                            }
+                            checkEngineOffTimeout(firstUnrecoveredFailureMs, activeCfg.engineOffTimeoutSec)?.let { reason ->
                                 flushMicroBatch(force = true)
                                 onEngineOffDetected(reason)
                                 return
@@ -281,86 +335,52 @@ class ObdPoller(
                     flushMicroBatch(force = false)
                 }
 
-                // Interleave Slow Tier PIDs (1 slow PID per fast sweep so fast polling never stalls)
-                val now = System.currentTimeMillis()
-                if (slowCursor >= activeSlowPids.size && !atrvPendingForSlowSweep) {
-                    if (lastSlowCycleStartMs == 0L || (now - lastSlowCycleStartMs) >= activeCfg.slowPollIntervalMs) {
-                        lastSlowCycleStartMs = now
-                        slowCursor = 0
-                        atrvPendingForSlowSweep = useAtrvFallback
-                    }
-                }
-
-                if (slowCursor < activeSlowPids.size) {
-                    val slowPid = activeSlowPids[slowCursor]
-                    when (val res = pollSinglePid(input, output, slowPid, unitSys, verbose, pruneTracker)) {
-                        is SinglePidPollResult.ValidReadings -> {
-                            slowCursor++
-                            lastValidEcuReplyMs = System.currentTimeMillis()
-                            pendingMicroBatch.addAll(res.readings)
-                            liveStats = updatePreviewStats(liveStats, res.readings, unitSys)
-                        }
-                        is SinglePidPollResult.SkippedInvalid -> {
-                            if (res.prunedNow) {
-                                activeSlowPids.removeAt(slowCursor)
-                                if (slowPid == 0x42) {
-                                    useAtrvFallback = true
-                                    atrvPendingForSlowSweep = true
-                                }
-                                liveStats = liveStats.copy(
-                                    supportedPidCount = staticPids.size + activeFastPids.size + activeSlowPids.size,
-                                    slowPidCount = activeSlowPids.size
-                                )
-                            } else {
-                                slowCursor++
-                                if (slowPid == 0x42) {
-                                    atrvPendingForSlowSweep = true
-                                }
-                            }
-                        }
-                    }
-                    if (slowCursor >= activeSlowPids.size && !atrvPendingForSlowSweep) {
-                        slowCycleCounter.incrementAndGet()
-                    }
-                } else if (atrvPendingForSlowSweep) {
-                    atrvPendingForSlowSweep = false
-                    pollAtrvFallback(input, output, verbose)?.let { reading ->
-                        pendingMicroBatch.add(reading)
+                // Poll ATRV fallback when due
+                if (passPlan.pollAtrvNow && kotlin.coroutines.coroutineContext.isActive) {
+                    val reading = pollAtrvFallback(input, output, verbose)
+                    queriesInHzWindow++
+                    totalPollsCounter.incrementAndGet()
+                    if (reading != null) {
+                        val committed = scheduler.commitAtrvReading(
+                            reading = reading,
+                            profiles = metricProfileRepo.scheduleSnapshotFlow.value,
+                            defaultNewIntervalMs = defaultNewMs
+                        )
                         liveStats = liveStats.copy(latestVoltage = (reading.value as? DecodedValue.Numeric)?.value)
+                        if (committed != null) {
+                            metricProfileRepo.recordSessionReadings(
+                                session = observationSession,
+                                readings = listOf(committed),
+                                defaultNewIntervalMs = defaultNewMs
+                            )
+                            pendingMicroBatch.add(committed)
+                        }
                     }
-                    slowCycleCounter.incrementAndGet()
+                    flushMicroBatch(force = false)
                 }
 
-                flushMicroBatch(force = false)
-
-                // Update Hz & stats every ~1s
+                // Refresh live Hz & schedule counts every ~1s
                 val elapsedHzMs = System.currentTimeMillis() - hzWindowStartMs
-                if (elapsedHzMs >= 1000L) {
-                    val hz = (fastQueriesInWindow * 1000.0) / elapsedHzMs.toDouble()
-                    fastQueriesInWindow = 0L
+                if (elapsedHzMs >= 1_000L) {
+                    val hz = (queriesInHzWindow * 1_000.0) / elapsedHzMs.toDouble()
+                    queriesInHzWindow = 0L
                     hzWindowStartMs = System.currentTimeMillis()
+                    val summary = scheduler.summarizeSchedule(
+                        metricProfileRepo.scheduleSnapshotFlow.value,
+                        defaultNewMs
+                    )
+                    val activePidsCount = (dataPids - pruneTracker.prunedSet()).size
                     liveStats = liveStats.copy(
-                        fastPollHz = hz,
-                        slowCyclesCompleted = slowCycleCounter.get(),
+                        supportedPidCount = activePidsCount,
+                        maxSpeedMetricsCount = summary.maxSpeedMetricsCount,
+                        timedMetricsCount = summary.timedMetricsCount,
+                        staticMetricsCount = summary.staticMetricsCount,
+                        disabledMetricsCount = summary.disabledMetricsCount,
+                        pollRateHz = hz,
+                        totalPollsCompleted = totalPollsCounter.get(),
                         elmErrorCount = totalElmErrors.get()
                     )
                     onStatsUpdated(liveStats)
-                }
-
-                checkEngineOffTimeout(lastValidEcuReplyMs, activeCfg.engineOffTimeoutSec)?.let { reason ->
-                    flushMicroBatch(force = true)
-                    onEngineOffDetected(reason)
-                    return
-                }
-
-                val sleepMs = activeCfg.fastPollIntervalMs
-                if (sleepMs > 0L) {
-                    flushMicroBatch(force = true)
-                    delay(sleepMs)
-                } else if (activeFastPids.isEmpty() && slowCursor >= activeSlowPids.size && !atrvPendingForSlowSweep) {
-                    // Prevent busy-spin if an ECU supports zero Fast PIDs and Slow Tier is waiting
-                    flushMicroBatch(force = true)
-                    delay(100L)
                 }
             }
         } catch (ce: CancellationException) {
@@ -374,15 +394,19 @@ class ObdPoller(
             onStatsUpdated(ObdLiveStats(connected = false))
             onEngineOffDetected("OBD poller error: ${e.message}")
         } finally {
+            withContext(NonCancellable) {
+                runCatching { metricProfileRepo.flushDirtyProfilesToDisk() }
+            }
             closeSocketQuietly(socket)
             if (activeSocket === socket) activeSocket = null
         }
     }
 
-    private fun checkEngineOffTimeout(lastValidReplyMs: Long, timeoutSec: Int): String? {
-        val silenceMs = System.currentTimeMillis() - lastValidReplyMs
-        if (silenceMs >= timeoutSec * 1000L) {
-            return "ECU unresponsive / NO DATA for ${silenceMs / 1000}s (threshold ${timeoutSec}s) — assuming engine off"
+    private fun checkEngineOffTimeout(firstFailureMs: Long?, timeoutSec: Int): String? {
+        val start = firstFailureMs ?: return null
+        val silenceMs = System.currentTimeMillis() - start
+        if (silenceMs >= timeoutSec * 1_000L) {
+            return "ECU unresponsive / NO DATA for ${silenceMs / 1_000}s (threshold ${timeoutSec}s) — assuming engine off"
         }
         return null
     }

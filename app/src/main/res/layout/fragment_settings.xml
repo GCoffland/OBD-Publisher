@@ -59,11 +59,11 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:hint="Fast Tier Poll Interval (ms — 0 = Max Speed)"
-                    app:helperText="Presets: 0 (Max Speed), 250, 500, 1000, 2000">
+                    android:hint="Default Interval for Newly Discovered PIDs (ms)"
+                    app:helperText="0 = Max Speed (recommended so new metrics measure true change speed)">
 
                     <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etFastPollMs"
+                        android:id="@+id/etDefaultNewMetricIntervalMs"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:inputType="number" />
@@ -73,10 +73,11 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Slow Tier Poll Interval (ms)">
+                    android:hint="Min Observation Time Before Suggesting Step-Down (min)"
+                    app:helperText="Default: 15 min across ≥2 trips (configurable down to 1 min)">
 
                     <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etSlowPollMs"
+                        android:id="@+id/etOptimizerMinObsMinutes"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:inputType="number" />

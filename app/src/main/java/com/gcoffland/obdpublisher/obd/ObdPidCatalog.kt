@@ -12,12 +12,6 @@ enum class UnitSystem {
     IMPERIAL
 }
 
-enum class PollTier {
-    STATIC,
-    FAST,
-    SLOW
-}
-
 sealed class DecodedValue {
     data class Numeric(val value: Double) : DecodedValue()
     data class Text(val value: String) : DecodedValue()
@@ -74,9 +68,21 @@ data class ObdDataItemDef(
     val mnemonic: String,
     val label: String,
     val metricConversion: PidConversion,
-    val imperialConversion: PidConversion
+    val imperialConversion: PidConversion,
+    val supportBitInByteA: Int? = null
 ) {
+    fun isSupportedByFrameHeader(payload: ByteArray): Boolean {
+        val bit = supportBitInByteA ?: return true
+        if (payload.isEmpty()) return false
+        val byteAMask = payload[0].toInt() and 0xFF
+        return (byteAMask and (1 shl bit)) != 0
+    }
+
     fun decode(payload: ByteArray, unitSystem: UnitSystem): Pair<DecodedValue, String>? {
+        if (!isSupportedByFrameHeader(payload)) {
+            return null
+        }
+
         val cnv = if (unitSystem == UnitSystem.IMPERIAL) imperialConversion else metricConversion
         if (cnv is PidConversion.Ascii) {
             if (byteOffset < 0 || byteOffset >= payload.size) return null
@@ -112,43 +118,185 @@ data class ObdDataItemDef(
 /**
  * Loads the complete SAE J1979 Mode 01 PID catalog and Metric/Imperial conversions
  * referenced from fr3ts0n/AndrOBD (pids.csv & conversions.csv) for 100% snake_case
- * metric name and formula compatibility.
+ * metric name and formula compatibility, including SAE J1979 Byte-A hardware-support
+ * bitmask validation on multi-sensor PIDs (0x66..0x7C, 0x83..0x9C).
  */
 object ObdPidCatalog {
 
-    val STATIC_TIER_MNEMONICS: Set<String> = setOf(
-        "obd_type",
-        "fuel_type",
-        "number_oxygen_sensors",
-        "map_oxygen_sensors_present",
-        "obd_requirements",
-        "ethanol_fuel_percentage"
-    )
-
-    val FAST_TIER_MNEMONICS: Set<String> = setOf(
-        "engine_speed",
-        "vehicle_speed",
-        "engine_load",
-        "engine_load_calculated",
-        "throttle_position",
-        "throttle_position_rel",
-        "throttle_position_abs",
-        "throttle_position_abs_b",
-        "throttle_position_d",
-        "throttle_position_e",
-        "commanded_throttle_position",
-        "mass_airflow",
-        "intake_manifold_pressure",
-        "ignition_timing_advance_cyl1",
-        "fuel_pressure",
-        "fuel_pressure_rel",
-        "fuel_pressure_wr",
-        "rail_pressure_a",
-        "rail_pressure_cmd_a",
-        "fuel_trim_short_b1",
-        "fuel_trim_long_b1",
-        "o2_wr_lambda_s1",
-        "o2_wr_lambda_b1s1"
+    /**
+     * SAE J1979 Mode 01 multi-sensor PIDs where Byte A (payload[0], offset 0) is a
+     * hardware-support bitmask (LSB bit 0 = first channel, bit 1 = second channel, ...).
+     * Checking these bits prevents emitting phantom 0.00 / -40.00 values for physically
+     * absent Bank 2 / Rail B / Secondary sensors on inline-4 and single-bank engines.
+     */
+    val BYTE_A_SUPPORT_BITS: Map<String, Int> = mapOf(
+        // 0x66: Mass air flow sensor A & B
+        "airmass_maf_a" to 0,
+        "airmass_maf_b" to 1,
+        // 0x67: Engine coolant temperature sensors 1 & 2
+        "engine_coolant_temp_1" to 0,
+        "engine_coolant_temp_2" to 1,
+        // 0x68: Intake air temperature sensors (Bank 1 S1..S3, Bank 2 S1..S3)
+        "intake_air_temp_b1s1" to 0,
+        "intake_air_temp_b1s2" to 1,
+        "intake_air_temp_b1s3" to 2,
+        "intake_air_temp_b2s1" to 3,
+        "intake_air_temp_b2s2" to 4,
+        "intake_air_temp_b2s3" to 5,
+        // 0x69: Commanded EGR and EGR Error (A & B)
+        "egr_a_dutycycle" to 0,
+        "egr_a_position" to 1,
+        "egr_a_error" to 2,
+        "egr_b_dutycycle" to 3,
+        "egr_b_position" to 4,
+        "egr_b_error" to 5,
+        // 0x6A: Commanded Diesel intake air flow control & position (A & B)
+        "intake_air_control_a" to 0,
+        "intake_air_position_a" to 1,
+        "intake_air_control_b" to 2,
+        "intake_air_position_b" to 3,
+        // 0x6B: Exhaust gas recirculation temperature (Bank 1 S1/S2, Bank 2 S1/S2)
+        "egr_temp_a" to 0,
+        "egr_temp_c" to 1,
+        "egr_temp_b" to 2,
+        "egr_temp_d" to 3,
+        // 0x6C: Commanded throttle actuator control & relative position (A & B)
+        "throttle_control_a" to 0,
+        "throttle_position_a" to 1,
+        "throttle_control_b" to 2,
+        "throttle_position_b" to 3,
+        // 0x6D: Fuel pressure control system (Rail A & Rail B)
+        "rail_pressure_cmd_a" to 0,
+        "rail_pressure_a" to 1,
+        "rail_temp_a" to 2,
+        "rail_pressure_cmd_b" to 3,
+        "rail_pressure_b" to 4,
+        "rail_temp_b" to 5,
+        // 0x6E: Injection pressure control system (A & B)
+        "inject_pressure_cmd_a" to 0,
+        "inject_pressure_a" to 1,
+        "inject_pressure_cmd_b" to 2,
+        "inject_pressure_b" to 3,
+        // 0x6F: Turbocharger compressor inlet pressure (A & B)
+        "charger_pressure_inlet_a" to 0,
+        "charger_pressure_inlet_b" to 1,
+        // 0x70: Boost pressure control (A & B)
+        "boost_pressure_cmd_a" to 0,
+        "boost_pressure_a" to 1,
+        "boost_status_a" to 2,
+        "boost_pressure_cmd_b" to 3,
+        "boost_pressure_b" to 4,
+        "boost_status_b" to 5,
+        // 0x71: Variable Geometry Turbo (VGT) control (A & B)
+        "vtg_position_cmd_a" to 0,
+        "vtg_position_a" to 1,
+        "vtg_status_a" to 2,
+        "vtg_position_cmd_b" to 3,
+        "vtg_position_b" to 4,
+        "vtg_status_b" to 5,
+        // 0x72: Wastegate control (A & B)
+        "wastegate_position_cmd_a" to 0,
+        "wastegate_position_a" to 1,
+        "wastegate_position_cmd_b" to 2,
+        "wastegate_position_b" to 3,
+        // 0x73: Exhaust pressure (Bank 1 & Bank 2)
+        "exhaust_pressure_b1" to 0,
+        "exhaust_pressure_b2" to 1,
+        // 0x74: Turbocharger RPM (A & B)
+        "rpm_charger_a" to 0,
+        "rpm_charger_b" to 1,
+        // 0x75: Turbocharger A temperature
+        "temp_charger_a_compressor_in" to 0,
+        "temp_charger_a_compressor_out" to 1,
+        "temp_charger_a_turbine_in" to 2,
+        "temp_charger_a_turbine_out" to 3,
+        // 0x76: Turbocharger B temperature
+        "temp_charger_b_compressor_in" to 0,
+        "temp_charger_b_compressor_out" to 1,
+        "temp_charger_b_turbine_in" to 2,
+        "temp_charger_b_turbine_out" to 3,
+        // 0x77: Charge air cooler temperature (Bank 1 & Bank 2)
+        "charge_air_temp_b1s1" to 0,
+        "charge_air_temp_b1s2" to 1,
+        "charge_air_temp_b2s1" to 2,
+        "charge_air_temp_b2s2" to 3,
+        // 0x78: Exhaust Gas Temperature Bank 1 (S1..S4)
+        "exhaust_temperature_b1s1" to 0,
+        "exhaust_temperature_b1s2" to 1,
+        "exhaust_temperature_b1s3" to 2,
+        "exhaust_temperature_b1s4" to 3,
+        // 0x79: Exhaust Gas Temperature Bank 2 (S1..S4)
+        "exhaust_temperature_b2s1" to 0,
+        "exhaust_temperature_b2s2" to 1,
+        "exhaust_temperature_b2s3" to 2,
+        "exhaust_temperature_b2s4" to 3,
+        // 0x7A: Diesel Particulate Filter Bank 1
+        "dpf_b1_pressure_delta" to 0,
+        "dpf_b1_pressure_in" to 1,
+        "dpf_b1_pressure_out" to 2,
+        // 0x7B: Diesel Particulate Filter Bank 2
+        "dpf_b2_pressure_delta" to 0,
+        "dpf_b2_pressure_in" to 1,
+        "dpf_b2_pressure_out" to 2,
+        // 0x7C: Diesel Particulate Filter temperature (Bank 1 & Bank 2)
+        "dpf_b1_temperature_in" to 0,
+        "dpf_b1_temperature_out" to 1,
+        "dpf_b2_temperature_in" to 2,
+        "dpf_b2_temperature_out" to 3,
+        // 0x83: NOx sensor concentration (B1S1..B2S2)
+        "ppm_nox_b1s1" to 0,
+        "ppm_nox_b1s2" to 1,
+        "ppm_nox_b2s1" to 2,
+        "ppm_nox_b2s2" to 3,
+        // 0x85: NOx reagent system
+        "avg_reagent_consumption" to 0,
+        "avg_demad_reagent_consumption" to 1,
+        "level_reagent_tank" to 2,
+        "rt_nox_warning" to 3,
+        // 0x86: Particulate matter (PM) sensor (B1 & B2)
+        "particle_mass_b1" to 0,
+        "particle_mass_b2" to 1,
+        // 0x87: Intake manifold absolute pressure (A & B)
+        "press_manifold_abs_a" to 0,
+        "press_manifold_abs_b" to 1,
+        // 0x8B: Diesel Aftertreatment status
+        "state_dpf" to 0,
+        "load_dpf" to 1,
+        "time_dpf_regen" to 2,
+        "dist_dpf_regen" to 3,
+        // 0x8C: O2 Sensor Wide Range B1S1..B2S2
+        "o2_percent_b1s1" to 0,
+        "o2_percent_b1s2" to 1,
+        "o2_percent_b2s1" to 2,
+        "o2_percent_b2s2" to 3,
+        "o2_lambda_b1s1" to 4,
+        "o2_lambda_b1s2" to 5,
+        "o2_lambda_b2s1" to 6,
+        "o2_lambda_b2s2" to 7,
+        // 0x8F: Particulate Matter Sensor Output
+        "state_pm_b1" to 0,
+        "percent_dpf_b1" to 1,
+        "state_pm_b2" to 2,
+        "percent_dpf_b2" to 3,
+        // 0x98: Exhaust Gas Temperature Bank 1 (S5..S8)
+        "exhaust_temperature_b1s5" to 0,
+        "exhaust_temperature_b1s6" to 1,
+        "exhaust_temperature_b1s7" to 2,
+        "exhaust_temperature_b1s8" to 3,
+        // 0x99: Exhaust Gas Temperature Bank 2 (S5..S8)
+        "exhaust_temperature_b2s5" to 0,
+        "exhaust_temperature_b2s6" to 1,
+        "exhaust_temperature_b2s7" to 2,
+        "exhaust_temperature_b2s8" to 3,
+        // 0x9C: O2 Sensor Wide Range B1S3..B2S4
+        "o2_percent_b1s3" to 0,
+        "o2_percent_b1s4" to 1,
+        "o2_percent_b2s3" to 2,
+        "o2_percent_b2s4" to 3,
+        "o2_lambda_b1s3" to 4,
+        "o2_lambda_b1s4" to 5,
+        "o2_lambda_b2s3" to 6,
+        "o2_lambda_b2s4" to 7
     )
 
     private val mode01ByPid: Map<Int, List<ObdDataItemDef>> by lazy { loadCatalog() }
@@ -160,19 +308,25 @@ object ObdPidCatalog {
 
     fun getItemByMnemonic(mnemonic: String): ObdDataItemDef? = byMnemonic[mnemonic]
 
+    fun unitForMetric(mnemonic: String, unitSystem: UnitSystem): String {
+        val def = byMnemonic[mnemonic] ?: return if (mnemonic == "ecu_voltage") "V" else ""
+        val rawUnit = if (unitSystem == UnitSystem.IMPERIAL) {
+            def.imperialConversion.unit
+        } else {
+            def.metricConversion.unit
+        }
+        return if (rawUnit == "/min") "RPM" else rawUnit
+    }
+
+    fun labelForMetric(mnemonic: String): String {
+        return byMnemonic[mnemonic]?.label ?: mnemonic
+    }
+
     fun allKnownMode01Pids(): Set<Int> = mode01ByPid.keys
 
     fun describePidMetrics(pid: Int): String {
         val names = getItemsForPid(pid).map { it.mnemonic }
         return if (names.isEmpty()) String.format("pid_%02x", pid) else names.joinToString(", ")
-    }
-
-    fun classifyPidTier(pid: Int): PollTier {
-        val items = getItemsForPid(pid)
-        if (items.isEmpty()) return PollTier.SLOW
-        if (items.any { it.mnemonic in FAST_TIER_MNEMONICS }) return PollTier.FAST
-        if (items.all { it.mnemonic in STATIC_TIER_MNEMONICS }) return PollTier.STATIC
-        return PollTier.SLOW
     }
 
     fun decodePidPayload(
@@ -310,7 +464,8 @@ object ObdPidCatalog {
                         mnemonic = mnemonic,
                         label = label,
                         metricConversion = cnvPair.first,
-                        imperialConversion = cnvPair.second
+                        imperialConversion = cnvPair.second,
+                        supportBitInByteA = BYTE_A_SUPPORT_BITS[mnemonic]
                     )
                     grouped.getOrPut(pid) { ArrayList() }.add(item)
                 }

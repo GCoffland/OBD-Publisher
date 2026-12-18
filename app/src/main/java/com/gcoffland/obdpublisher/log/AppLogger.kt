@@ -21,7 +21,7 @@ enum class LogLevel {
 }
 
 enum class LogCategory {
-    TRIGGER, SERVICE, BT, OBD, SQLITE, UPLOAD, MTLS, MQTT, UI
+    TRIGGER, SERVICE, BT, OBD, OPTIMIZER, SQLITE, UPLOAD, MTLS, MQTT, UI
 }
 
 data class LogEntry(
