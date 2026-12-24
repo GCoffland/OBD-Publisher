@@ -1,0 +1,178 @@
+name: Build & Publish Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override for manual APK build (e.g. 1.0.0)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Create/update a GitHub Release when triggered manually on a v* tag'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-apk:
+    name: Test, Sign & Package APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android SDK platform & build-tools
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-37.0"
+
+      - name: Prepare release signing keystore
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_TAG_PUSH: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          set -euo pipefail
+          KS_FILE="${RUNNER_TEMP}/obd-publisher-release.jks"
+          rm -f "${KS_FILE}"
+
+          if [[ -n "${KEYSTORE_B64}" && -n "${KEYSTORE_PASSWORD}" && -n "${KEY_ALIAS}" && -n "${KEY_PASSWORD}" ]]; then
+            printf '%s' "${KEYSTORE_B64}" | tr -d '[:space:]' | base64 -d > "${KS_FILE}"
+            chmod 0600 "${KS_FILE}"
+            echo "keystore_path=${KS_FILE}" >> "${GITHUB_OUTPUT}"
+            echo "has_keystore=true" >> "${GITHUB_OUTPUT}"
+          else
+            if [[ "${IS_TAG_PUSH}" == "true" ]]; then
+              cat >&2 <<'EOF'
+          ERROR: Missing Android release signing secrets required for v* tag releases!
+          Configure all 4 Repository Secrets in GitHub -> Settings -> Secrets and variables -> Actions:
+            - ANDROID_KEYSTORE_BASE64   (base64 -w0 obd-publisher-release.jks)
+            - ANDROID_KEYSTORE_PASSWORD
+            - ANDROID_KEY_ALIAS
+            - ANDROID_KEY_PASSWORD
+          See README.md ("Release Signing & Automated GitHub Releases") for exact keytool commands.
+          EOF
+              exit 1
+            fi
+            echo "::warning::ANDROID_KEYSTORE_* secrets are not configured; building debug-signed workflow artifact only."
+            echo "keystore_path=" >> "${GITHUB_OUTPUT}"
+            echo "has_keystore=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Run unit tests, build & verify signed APK
+        id: build
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          INPUT_VERSION: ${{ inputs.version }}
+          IS_TAG_PUSH: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          set -euo pipefail
+          ARGS=()
+          if [[ "${IS_TAG_PUSH}" == "true" ]]; then
+            ARGS+=(--require-release-signing --version "${GITHUB_REF_NAME}")
+          elif [[ -n "${INPUT_VERSION}" ]]; then
+            ARGS+=(--version "${INPUT_VERSION}")
+          fi
+
+          bash scripts/build-apk.sh "${ARGS[@]}"
+
+          APK_PATH="$(ls -1 dist-apk/*.apk | head -n1)"
+          SHA_PATH="${APK_PATH}.sha256"
+          APK_FILE="$(basename "${APK_PATH}")"
+          APK_SHA256="$(awk '{print $1}' "${SHA_PATH}")"
+
+          APKSIGNER_BIN="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n1)"
+          CERT_SHA256="$("${APKSIGNER_BIN}" verify --print-certs "${APK_PATH}" | awk -F': ' '/Signer #1 certificate SHA-256 digest/{print $2; exit}')"
+
+          echo "apk_path=${APK_PATH}" >> "${GITHUB_OUTPUT}"
+          echo "sha_path=${SHA_PATH}" >> "${GITHUB_OUTPUT}"
+          echo "apk_file=${APK_FILE}" >> "${GITHUB_OUTPUT}"
+          echo "apk_sha256=${APK_SHA256}" >> "${GITHUB_OUTPUT}"
+          echo "cert_sha256=${CERT_SHA256}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### Built Android APK"
+            echo ""
+            echo "| Property | Value |"
+            echo "| :--- | :--- |"
+            echo "| **File** | \`${APK_FILE}\` |"
+            echo "| **APK SHA-256** | \`${APK_SHA256}\` |"
+            echo "| **Signing Cert SHA-256** | \`${CERT_SHA256}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload downloadable APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: obd-publisher-apk
+          path: |
+            dist-apk/*.apk
+            dist-apk/*.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK to GitHub Releases (v* tags)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && startsWith(github.ref_name, 'v'))
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          APK_PATH: ${{ steps.build.outputs.apk_path }}
+          SHA_PATH: ${{ steps.build.outputs.sha_path }}
+          APK_FILE: ${{ steps.build.outputs.apk_file }}
+          APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
+          CERT_SHA256: ${{ steps.build.outputs.cert_sha256 }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          cat > "${NOTES_FILE}" <<EOF
+          ### Verification & Integrity
+          | Check | Value |
+          | :--- | :--- |
+          | **APK Asset** | \`${APK_FILE}\` |
+          | **APK File SHA-256** | \`${APK_SHA256}\` |
+          | **Signing Certificate SHA-256** (AppVerifier / Obtainium) | \`${CERT_SHA256}\` |
+          EOF
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" "${APK_PATH}" "${SHA_PATH}" --clobber
+          else
+            gh release create "${TAG_NAME}" "${APK_PATH}" "${SHA_PATH}" \
+              --title "OBD Publisher ${TAG_NAME}" \
+              --notes-file "${NOTES_FILE}" \
+              --generate-notes
+          fi
+
+      - name: Scrub temporary signing keystore
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/obd-publisher-release.jks" "${RUNNER_TEMP}/release-notes.md"

@@ -158,6 +158,26 @@ OBD Publisher is designed to feed downstream time-series databases without pollu
 
 ---
 
+## Downloading & Installing APK Releases (Android 12+ / GrapheneOS)
+
+### Option 1: Direct Download from GitHub Releases
+1. Download the latest signed `.apk` and `.apk.sha256` from [**GitHub Releases**](https://github.com/GCoffland/OBD-Publisher/releases/latest).
+2. *(Optional)* Verify file integrity and signing certificate fingerprint:
+   ```bash
+   sha256sum -c obd-publisher_*.apk.sha256
+   apksigner verify --print-certs obd-publisher_*.apk
+   ```
+   *(On GrapheneOS, you can also verify the signing certificate SHA-256 digest shown in each GitHub Release using [AppVerifier](https://github.com/soupslurpr/AppVerifier).)*
+3. Open the `.apk` on your device to install or upgrade in place (all releases share the same persistent signing key so upgrades preserve your SQLite telemetry queue, Proven Bounds, and MQTT/mTLS configuration).
+
+### Option 2: Automatic Updates via Obtainium (Recommended on GrapheneOS)
+Add this repository URL directly in [**Obtainium**](https://github.com/ImranR98/Obtainium) for Play-Services-free update notifications and in-place upgrades:
+```text
+https://github.com/GCoffland/OBD-Publisher
+```
+
+---
+
 ## Setup Guide (Android 12+ / GrapheneOS)
 
 1. **Pair Bluetooth Devices:** Pair your OBD-II adapter (e.g., `OBDLink MX+`) and any trigger Bluetooth devices (car stereo / Wireless Android Auto adapter) in Android System Bluetooth settings.
@@ -186,14 +206,44 @@ OBD Publisher is designed to feed downstream time-series databases without pollu
 ./gradlew testDebugUnitTest
 ```
 
-### Build Debug APK
+### Build Standardized Release / Distributable APK
+```bash
+bash scripts/build-apk.sh
+```
+Runs the full JUnit test suite, builds and signs the APK (using `ANDROID_KEYSTORE_*` environment variables when set, or local `~/.android/debug.keystore` fallback for contributor builds), verifies APK Signature Scheme v2/v3 and `< 95 MB` size bounds, and writes the installable package + checksum to:
+```text
+dist-apk/obd-publisher_<version>.apk
+dist-apk/obd-publisher_<version>.apk.sha256
+```
+
+### Build Debug APK Only
 ```bash
 ./gradlew assembleDebug
 ```
-The compiled APK is written to:
-```text
-app/build/outputs/apk/debug/app-debug.apk
-```
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+### Maintainer Setup: Release Signing & Automated GitHub Releases
+GitHub Actions (`.github/workflows/release-apk.yml`) automatically runs unit tests, builds a release-signed APK, uploads workflow artifacts, and publishes `obd-publisher_<version>.apk` + `.sha256` to **GitHub Releases** whenever a `v*` tag is pushed (or on manual `workflow_dispatch`):
+
+1. **Generate a persistent release signing keystore once** (back up securely outside the Git repo):
+   ```bash
+   keytool -genkeypair -v \
+     -keystore ~/obd-publisher-release.jks \
+     -storetype PKCS12 \
+     -keyalg RSA -keysize 4096 -validity 10000 \
+     -alias obdpublisher \
+     -dname "CN=OBD Publisher, O=GCoffland, C=US"
+   ```
+2. **Add 4 Repository Secrets** in GitHub (`Settings -> Secrets and variables -> Actions`):
+   - `ANDROID_KEYSTORE_BASE64`: output of `base64 -w0 ~/obd-publisher-release.jks`
+   - `ANDROID_KEYSTORE_PASSWORD`: keystore password
+   - `ANDROID_KEY_ALIAS`: `obdpublisher`
+   - `ANDROID_KEY_PASSWORD`: key password
+3. **Publish a new APK release** by pushing a version tag:
+   ```bash
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
 
 ---
 

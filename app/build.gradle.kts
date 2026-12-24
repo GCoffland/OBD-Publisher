@@ -1,9 +1,40 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 
 plugins {
     id("com.android.application")
     id("com.google.devtools.ksp")
 }
+
+val resolvedVersionName: String =
+    (project.findProperty("appVersionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "1.0.0"
+
+val resolvedVersionCode: Int =
+    (project.findProperty("appVersionCode") as? String)?.trim()?.toIntOrNull()
+        ?: System.getenv("APP_VERSION_CODE")?.trim()?.toIntOrNull()
+        ?: 10000
+
+val releaseKeystorePath: String? =
+    ((project.findProperty("androidKeystorePath") as? String) ?: System.getenv("ANDROID_KEYSTORE_PATH"))
+        ?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeystorePassword: String? =
+    ((project.findProperty("androidKeystorePassword") as? String) ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))
+        ?.takeIf { it.isNotEmpty() }
+val releaseKeyAlias: String? =
+    ((project.findProperty("androidKeyAlias") as? String) ?: System.getenv("ANDROID_KEY_ALIAS"))
+        ?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeyPassword: String? =
+    ((project.findProperty("androidKeyPassword") as? String) ?: System.getenv("ANDROID_KEY_PASSWORD"))
+        ?.takeIf { it.isNotEmpty() }
+
+val hasReleaseSigning: Boolean =
+    releaseKeystorePath != null &&
+        File(releaseKeystorePath).isFile &&
+        releaseKeystorePassword != null &&
+        releaseKeyAlias != null &&
+        releaseKeyPassword != null
 
 android {
     namespace = "com.gcoffland.obdpublisher"
@@ -13,10 +44,30 @@ android {
         applicationId = "com.gcoffland.obdpublisher"
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Omit Google Play encrypted dependency block for clean open-source / GrapheneOS builds
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = File(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildFeatures {
@@ -27,6 +78,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
