@@ -42,14 +42,44 @@ jobs:
           java-version: '21'
           cache: 'gradle'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install required Android SDK platform & build-tools
+      - name: Configure Android SDK & install platform 37.0 / build-tools 36.0.0
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-37.0"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "${SDK_DIR}"
+
+          SDKMANAGER=""
+          if [[ -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "${SDK_DIR}/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n1 || true)"
+          fi
+
+          if [[ -z "${SDKMANAGER}" || ! -x "${SDKMANAGER}" ]]; then
+            echo "Downloading Android SDK command-line tools..."
+            CMDLINE_ZIP="${RUNNER_TEMP}/cmdline-tools.zip"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-12266719_latest.zip" -o "${CMDLINE_ZIP}"
+            mkdir -p "${SDK_DIR}/cmdline-tools"
+            unzip -q -o "${CMDLINE_ZIP}" -d "${RUNNER_TEMP}/cmdline-extract"
+            rm -rf "${SDK_DIR}/cmdline-tools/latest"
+            mv "${RUNNER_TEMP}/cmdline-extract/cmdline-tools" "${SDK_DIR}/cmdline-tools/latest"
+            rm -rf "${CMDLINE_ZIP}" "${RUNNER_TEMP}/cmdline-extract"
+            SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          echo "ANDROID_HOME=${SDK_DIR}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "${GITHUB_ENV}"
+          echo "$(dirname "${SDKMANAGER}")" >> "${GITHUB_PATH}"
+          echo "${SDK_DIR}/platform-tools" >> "${GITHUB_PATH}"
+
+          set +o pipefail
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_DIR}" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+
+          "${SDKMANAGER}" --sdk_root="${SDK_DIR}" \
+            "platform-tools" \
+            "build-tools;36.0.0" \
+            "platforms;android-37.0"
 
       - name: Prepare release signing keystore
         id: signing
